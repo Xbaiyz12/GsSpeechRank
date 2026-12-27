@@ -1,0 +1,11 @@
+[project]
+name = "GsSpeechRank"
+version = "0.1.0"
+description = "GsCore 发言榜插件：分群、分用户统计群聊发言量，支持本群榜、全服总榜与群排行"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Xbaiyz12/GsSpeechRank"
+Repository = "https://github.com/Xbaiyz12/GsSpeechRank"
