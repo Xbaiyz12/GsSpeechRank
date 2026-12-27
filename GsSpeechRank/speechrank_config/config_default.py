@@ -19,7 +19,7 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     "rank_size": GsIntConfig(
         "榜单显示人数",
         "发言榜 / 发言总榜 / 发言群榜 默认展示前多少名",
-        10,
+        20,
         max_value=30,
     ),
     "default_period": GsStrConfig(
