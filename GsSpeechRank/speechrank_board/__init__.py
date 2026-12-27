@@ -20,13 +20,14 @@ from .image import (
 from .period import PERIOD_ALL, resolve_period
 from .render import (
     UserCounts,
+    detect_bot_name,
     render_my_counts,
     render_group_rank,
     render_group_board,
     render_global_board,
 )
 from ..speechrank_config import get_rank_size, get_use_image, get_group_default_period
-from ..utils.database.models import SpeechRankDaily
+from ..utils.database.models import SpeechRankDaily, get_user_avatar_urls
 
 sv_board = SV("发言榜", pm=6, priority=5, area="ALL")
 sv_admin = SV("发言榜管理", pm=0, priority=5, area="ALL")
@@ -57,8 +58,8 @@ HELP_TEXT = "\n".join(
         "• 发言群榜 [时间范围] —— 各群发言总量排行（分群）",
         "• 我的发言 —— 查看自己在当前群、当前 Bot 的今日 / 本周 / 本月 / 总计发言数",
         "• 清空发言榜 确认 —— 清空全部发言统计（仅主人可用）",
-        "• 多 Bot 时按接收到消息的 Bot 分别计数，榜单标注为「Bot 平台 · 机器人ID」",
-        "• 榜单以图片发送；可在插件配置中关闭图片改为纯文本",
+        "• 多 Bot 时按接收到消息的 Bot 分别计数，榜单展示所属 Bot 的名称与头像（可在插件配置「Bot 显示名称」自定义）",
+        "• 榜单以图片发送（含用户 / Bot 头像），可在插件配置中关闭图片改为纯文本",
     ]
 )
 
@@ -97,9 +98,10 @@ async def show_group_board(bot: Bot, ev: Event) -> None:
         return
     summary = await SpeechRankDaily.get_group_summary(group_id, period.start, period.end)
     names = await SpeechRankDaily.get_latest_nicknames([item.key for item in rows], group_id=group_id)
+    avatar_urls = await get_user_avatar_urls([item.key for item in rows])
     await _send_board(
         bot,
-        lambda: render_group_board_image(period, rows, names, summary.total, summary.speakers),
+        lambda: render_group_board_image(period, rows, names, summary.total, summary.speakers, avatar_urls),
         render_group_board(period, rows, names, summary.total, summary.speakers),
     )
 
@@ -122,9 +124,10 @@ async def show_global_board(bot: Bot, ev: Event) -> None:
         return
     summary = await SpeechRankDaily.get_global_summary(period.start, period.end)
     names = await SpeechRankDaily.get_latest_nicknames([item.key for item in rows])
+    avatar_urls = await get_user_avatar_urls([item.key for item in rows])
     await _send_board(
         bot,
-        lambda: render_global_board_image(period, rows, names, summary.total, summary.speakers),
+        lambda: render_global_board_image(period, rows, names, summary.total, summary.speakers, avatar_urls),
         render_global_board(period, rows, names, summary.total, summary.speakers),
     )
 
@@ -158,6 +161,7 @@ async def show_my_counts(bot: Bot, ev: Event) -> None:
     month_start = today.replace(day=1).isoformat()
     bot_id = (ev.bot_id or "").strip()
     bot_self_id = (ev.bot_self_id or "").strip()
+    bot_name = detect_bot_name(ev)
     counts = UserCounts(
         today=await SpeechRankDaily.get_user_count(
             group_id, ev.user_id, today_str, today_str, bot_id=bot_id, bot_self_id=bot_self_id
@@ -170,10 +174,14 @@ async def show_my_counts(bot: Bot, ev: Event) -> None:
         ),
         total=await SpeechRankDaily.get_user_count(group_id, ev.user_id, bot_id=bot_id, bot_self_id=bot_self_id),
     )
+    avatar_urls = await get_user_avatar_urls([ev.user_id]) if ev.user_id else {}
+    user_avatar = avatar_urls.get(ev.user_id, "")
     await _send_board(
         bot,
-        lambda: render_my_counts_image(group_id, counts, bot_id, bot_self_id),
-        render_my_counts(group_id, counts, bot_id, bot_self_id),
+        lambda: render_my_counts_image(
+            group_id, counts, bot_id, bot_self_id, bot_name, ev.user_id, user_avatar
+        ),
+        render_my_counts(group_id, counts, bot_id, bot_self_id, bot_name),
     )
 
 

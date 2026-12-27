@@ -2,7 +2,8 @@
 
 所有公开函数返回 PNG 字节；缺少 Pillow 或中文字体时返回 None，由调用方回退到文本版本。
 全部榜单统一使用白底 + 蓝色几何点缀（柔光圆、同心圆环、星芒、点阵、加号阵列、斜向短线），
-条目卡片带轻微投影。
+条目卡片带轻微投影；排名条目展示用户头像与发言所属 Bot 的名称 / 头像，
+头像下载失败或平台无法按账号取头像时以名字首字作为占位头像。
 """
 
 from __future__ import annotations
@@ -13,7 +14,9 @@ from typing import Sequence
 from pathlib import Path
 from functools import lru_cache
 from dataclasses import dataclass
+from collections.abc import Mapping
 
+from . import avatar as avatars
 from .period import Period
 from .render import UserCounts, _clean, bot_tag, _display_name
 from ..speechrank_config import get_font_path
@@ -321,11 +324,64 @@ class _Board:
         out.save(buffer, format="PNG", optimize=True)
         return buffer.getvalue()
 
+    def paste_avatar(
+        self,
+        img,
+        cx: float,
+        cy: float,
+        r: float,
+        fallback_text: str,
+        theme: _Theme,
+        ring: float = 2.6,
+    ) -> None:
+        """绘制圆形头像：有图贴图，无图用名字首字占位；外圈白边 + 淡蓝描边。"""
+        if ring > 0:
+            self.circle(cx, cy, r + ring, fill=_WHITE)
+        if img is not None:
+            px = max(2, int(round(2 * r * self.s)))
+            resized = img.resize((px, px), Image.LANCZOS)
+            self.img.paste(resized, self._scaled(cx - r, cy - r), resized)
+        else:
+            self.circle(cx, cy, r, fill=_mix(theme.accent, _WHITE, 0.22))
+            initial = _avatar_initial(fallback_text)
+            font = _font(max(10, int(round(r * 1.15 * self.s))), 650)
+            self.text(cx, cy + 1, initial, font, theme.deep, "mm")
+        if ring > 0:
+            self.draw.ellipse(
+                self._scaled(cx - r - ring, cy - r - ring, cx + r + ring, cy + r + ring),
+                outline=_mix(theme.accent, _WHITE, 0.55),
+                width=max(1, int(round(1.1 * self.s))),
+            )
 
-def _draw_header(board: _Board, title: str, subtitle: str, badge: str | None, theme: _Theme) -> None:
-    board.rrect((40, 40, 47, 96), 3.5, fill=theme.accent)
-    board.text(62, 42, title, _font(38 * board.s, 700), _TEXT, "la")
-    board.text(62, 100, subtitle, _font(17 * board.s, 500), _TEXT_SUB, "la")
+
+def _avatar_initial(text: str) -> str:
+    """占位头像上的首字：取名字第一个非空字符，空名用问号。"""
+    clean = "".join(str(text or "").split())
+    return clean[0].upper() if clean else "?"
+
+
+def _draw_header(
+    board: _Board,
+    title: str,
+    subtitle: str,
+    badge: str | None,
+    theme: _Theme,
+    *,
+    title_avatar: tuple[object, str] | None = None,
+    subtitle_avatar: tuple[object, str] | None = None,
+) -> None:
+    if title_avatar is not None:
+        board.paste_avatar(title_avatar[0], 78, 69, 24, title_avatar[1], theme)
+        title_x = 112
+    else:
+        board.rrect((40, 40, 47, 96), 3.5, fill=theme.accent)
+        title_x = 62
+    board.text(title_x, 42, title, _font(38 * board.s, 700), _TEXT, "la")
+    if subtitle_avatar is not None:
+        board.paste_avatar(subtitle_avatar[0], 75, 111, 11, subtitle_avatar[1], theme, ring=2.0)
+        board.text(96, 100, subtitle, _font(17 * board.s, 500), _TEXT_SUB, "la")
+    else:
+        board.text(62, 100, subtitle, _font(17 * board.s, 500), _TEXT_SUB, "la")
     if not badge:
         return
     font = _font(18 * board.s, 600)
@@ -349,8 +405,11 @@ def _draw_footer(board: _Board, content_bottom: int, footer: str) -> None:
 @dataclass(frozen=True)
 class _Row:
     name: str
-    chip: str
     count: int
+    avatar_url: str = ""
+    bot_name: str = ""
+    bot_avatar_url: str = ""
+    note: str = ""
 
 
 def _render_rank_card(
@@ -385,13 +444,19 @@ def _render_rank_card(
     board.shadow([(box, 20) for box in row_boxes])
     _draw_header(board, title, subtitle, badge, theme)
 
+    avatar_urls: list[str] = []
+    for row in rows:
+        avatar_urls.append(row.avatar_url)
+        avatar_urls.append(row.bot_avatar_url)
+    avatar_images = avatars.load_avatars(avatar_urls)
+
     s = board.s
     f_name = _font(26 * s, 650)
     f_chip = _font(15 * s, 500)
     f_num = _font(28 * s, 700)
     f_unit = _font(16 * s, 500)
-    f_badge_top = _font(26 * s, 700)
-    f_badge_other = _font(21 * s, 650)
+    f_badge_top = _font(17 * s, 700)
+    f_badge_other = _font(14 * s, 650)
     max_count = max(item.count for item in rows) or 1
     right = 696
 
@@ -407,12 +472,16 @@ def _render_rank_card(
             panel = _PANEL
             board.rrect((40, top, 720, top + _ROW_H), 20, fill=panel, outline=_PANEL_BORDER, width=1.0)
 
+        # 用户头像 + 叠在右下角的排名徽标
+        board.paste_avatar(avatar_images.get(row.avatar_url), 76, top + 46, 29, row.name, theme)
+        badge_cx, badge_cy, badge_r = 99, top + 69, 13
+        board.circle(badge_cx, badge_cy, badge_r + 1.8, fill=_WHITE)
         if top3:
-            board.circle(84, cy, 24, fill=_MEDALS[index])
-            board.text(84, cy + 1, str(index + 1), f_badge_top, _WHITE, "mm")
+            board.circle(badge_cx, badge_cy, badge_r, fill=_MEDALS[index])
+            board.text(badge_cx, badge_cy + 1, str(index + 1), f_badge_top, _WHITE, "mm")
         else:
-            board.circle(84, cy, 24, fill=_mix(_TEXT_SUB, _WHITE, 0.12))
-            board.text(84, cy + 1, str(index + 1), f_badge_other, _TEXT_SUB, "mm")
+            board.circle(badge_cx, badge_cy, badge_r, fill=(226, 232, 244))
+            board.text(badge_cx, badge_cy + 1, str(index + 1), f_badge_other, _TEXT_SUB, "mm")
 
         num_text = str(row.count)
         num_w = f_num.getlength(num_text) / s
@@ -421,16 +490,36 @@ def _render_rank_card(
         board.text(x_num, cy, num_text, f_num, _TEXT, "lm")
         board.text(right, cy + 5, " 条", f_unit, _TEXT_SUB, "rm")
 
-        name_x = 124
+        name_x = 122
         name = _fit_text(f_name, row.name, max(40.0, x_num - name_x - 14) * s)
         board.text(name_x, top + 12, name, f_name, _TEXT, "la")
 
-        chip_max_w = max(40.0, right - name_x - 8)
-        chip_font_w = f_chip.getlength(row.chip) / s
-        chip_x1 = name_x + min(chip_max_w, chip_font_w + 20)
-        chip_text = _fit_text(f_chip, row.chip, max(20.0, chip_x1 - name_x - 20) * s)
-        board.rrect((name_x, top + 47, chip_x1, top + 71), 12, fill=_mix(theme.accent, _WHITE, 0.13))
-        board.text(name_x + 10, top + 59, chip_text, f_chip, theme.deep, "lm")
+        chip_top, chip_bottom, chip_cy = top + 47, top + 71, top + 59
+        if row.bot_name:
+            # Bot 标签：迷你头像 + Bot 名称（不展示 QQ 号）
+            chip_max_w = max(40.0, right - name_x - 8)
+            avail_text_w = max(24.0, chip_max_w - 39)
+            chip_text = _fit_text(f_chip, row.bot_name, avail_text_w * s)
+            chip_text_w = f_chip.getlength(chip_text) / s
+            chip_x1 = name_x + 39 + chip_text_w + 10
+            board.rrect((name_x, chip_top, chip_x1, chip_bottom), 12, fill=_mix(theme.accent, _WHITE, 0.13))
+            board.paste_avatar(
+                avatar_images.get(row.bot_avatar_url),
+                name_x + 14,
+                chip_cy,
+                9,
+                row.bot_name,
+                theme,
+                ring=1.5,
+            )
+            board.text(name_x + 29, chip_cy + 1, chip_text, f_chip, theme.deep, "lm")
+        elif row.note:
+            chip_max_w = max(40.0, right - name_x - 8)
+            chip_text = _fit_text(f_chip, row.note, max(20.0, chip_max_w - 20) * s)
+            chip_text_w = f_chip.getlength(chip_text) / s
+            chip_x1 = name_x + min(chip_max_w, chip_text_w + 20)
+            board.rrect((name_x, chip_top, chip_x1, chip_bottom), 12, fill=_mix(theme.accent, _WHITE, 0.13))
+            board.text(name_x + 10, chip_cy + 1, chip_text, f_chip, theme.deep, "lm")
 
         track_y = top + 81
         board.rrect((name_x, track_y, right, track_y + 6), 3, fill=_TRACK)
@@ -445,18 +534,27 @@ def _render_rank_card(
     return board.to_png()
 
 
+def _user_row(item: RankItem, names: Mapping[str, str], avatar_urls: Mapping[str, str]) -> _Row:
+    return _Row(
+        name=_display_name(item.key, names),
+        count=item.count,
+        avatar_url=avatars.user_avatar_url(item.key, avatar_urls.get(item.key, "")),
+        bot_name=bot_tag(item.bot_id, item.bot_self_id, item.bot_name),
+        bot_avatar_url=avatars.bot_avatar_url(item.bot_self_id),
+    )
+
+
 def render_group_board_image(
     period: Period,
     rows: Sequence[RankItem],
-    names: dict[str, str],
+    names: Mapping[str, str],
     total: int,
     speakers: int,
+    avatar_urls: Mapping[str, str] | None = None,
 ) -> bytes | None:
     """本群成员发言排行图片。"""
-    cards = [
-        _Row(_display_name(item.key, names), f"Bot {bot_tag(item.bot_id, item.bot_self_id)}", item.count)
-        for item in rows
-    ]
+    known_avatars = avatar_urls or {}
+    cards = [_user_row(item, names, known_avatars) for item in rows]
     return _render_rank_card(
         title="本群发言榜",
         subtitle=_period_text(period),
@@ -471,15 +569,14 @@ def render_group_board_image(
 def render_global_board_image(
     period: Period,
     rows: Sequence[RankItem],
-    names: dict[str, str],
+    names: Mapping[str, str],
     total: int,
     speakers: int,
+    avatar_urls: Mapping[str, str] | None = None,
 ) -> bytes | None:
     """全服用户发言总排行图片。"""
-    cards = [
-        _Row(_display_name(item.key, names), f"Bot {bot_tag(item.bot_id, item.bot_self_id)}", item.count)
-        for item in rows
-    ]
+    known_avatars = avatar_urls or {}
+    cards = [_user_row(item, names, known_avatars) for item in rows]
     return _render_rank_card(
         title="发言总榜",
         subtitle=_period_text(period),
@@ -493,7 +590,10 @@ def render_global_board_image(
 
 def render_group_rank_image(period: Period, rows: Sequence[GroupRankItem]) -> bytes | None:
     """各群发言总量排行图片。"""
-    cards = [_Row(f"群 {_clean(item.group_id)}", f"{item.speakers} 人发言", item.count) for item in rows]
+    cards = [
+        _Row(name=f"群 {_clean(item.group_id)}", count=item.count, note=f"{item.speakers} 人发言")
+        for item in rows
+    ]
     return _render_rank_card(
         title="发言群榜",
         subtitle=_period_text(period),
@@ -510,6 +610,9 @@ def render_my_counts_image(
     counts: UserCounts,
     bot_id: str = "",
     bot_self_id: str = "",
+    bot_name: str = "",
+    user_id: str = "",
+    user_avatar_url: str = "",
 ) -> bytes | None:
     """个人在当前群、当前 Bot 下的发言统计图片。"""
     if not _HAS_PIL:
@@ -527,12 +630,19 @@ def render_my_counts_image(
         for index in range(4)
     ]
     board.shadow([(box, 20) for box in tile_boxes])
+
+    bot_display = bot_tag(bot_id, bot_self_id, bot_name)
+    shown_bot_avatar = avatars.bot_avatar_url(bot_self_id)
+    shown_user_avatar = avatars.user_avatar_url(user_id, user_avatar_url) if user_id or user_avatar_url else ""
+    shown_avatars = avatars.load_avatars([shown_user_avatar, shown_bot_avatar])
     _draw_header(
         board,
         "我的发言",
-        f"群 {_clean(group_id)} · Bot {bot_tag(bot_id, bot_self_id)}",
+        f"群 {_clean(group_id)} · Bot {bot_display}",
         None,
         theme,
+        title_avatar=(shown_avatars.get(shown_user_avatar), "我") if shown_user_avatar else None,
+        subtitle_avatar=(shown_avatars.get(shown_bot_avatar), bot_display),
     )
 
     f_label = _font(17 * s, 500)
@@ -567,8 +677,8 @@ _HELP_COMMANDS = (
 _HELP_TIPS = (
     "时间范围：今日 / 昨日 / 本周 / 本月 / 总榜（今天、昨天、周、月、全部 等别名同样识别）",
     "不带时间范围时，本群榜用配置的默认范围；总榜与群榜默认看全部历史",
-    "多 Bot 时分别统计，榜单标注「Bot 平台 · 机器人ID」",
-    "榜单默认渲染为图片发送，可在插件配置关闭 use_image 改回纯文本",
+    "多 Bot 时分别统计，榜单展示所属 Bot 的名称与头像；可在插件配置「Bot 显示名称」里自定义（如 onebot:123456=小鲸）",
+    "榜单默认渲染为图片（含用户与 Bot 头像），可在插件配置关闭 use_image 改回纯文本",
 )
 
 

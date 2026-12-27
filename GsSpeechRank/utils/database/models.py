@@ -13,6 +13,7 @@ from gsuid_core.utils.database.base_models import with_session, with_read_sessio
 from gsuid_core.utils.plugins_config.gs_config import database_config
 
 BOT_FIELD_MAX_LEN = 64
+BOT_NAME_MAX_LEN = 96
 UNIQUE_KEY_NAME = "uq_speechrank_daily_key"
 _UNIQUE_KEY_COLUMNS = ("stat_date", "group_id", "user_id", "bot_id", "bot_self_id")
 
@@ -24,6 +25,7 @@ class RankItem(NamedTuple):
     count: int
     bot_id: str = ""
     bot_self_id: str = ""
+    bot_name: str = ""
 
 
 class GroupRankItem(NamedTuple):
@@ -73,6 +75,7 @@ class SpeechRankDaily(SQLModel, table=True):
     user_id: str = Field(title="用户ID", max_length=64)
     bot_id: str = Field(default="", title="Bot 平台标识", max_length=BOT_FIELD_MAX_LEN)
     bot_self_id: str = Field(default="", title="Bot 账号", max_length=BOT_FIELD_MAX_LEN)
+    bot_name: str = Field(default="", title="Bot 名称", max_length=BOT_NAME_MAX_LEN)
     nickname: str = Field(default="", title="昵称", max_length=96)
     count: int = Field(default=0, title="发言条数")
     last_time: float = Field(default=0.0, title="最后发言时间")
@@ -89,6 +92,7 @@ class SpeechRankDaily(SQLModel, table=True):
         timestamp: float,
         bot_id: str = "",
         bot_self_id: str = "",
+        bot_name: str = "",
     ) -> None:
         """原子累加一条发言：同日同群同用户同 Bot 的 count + 1，并刷新昵称与最后发言时间。"""
         values = {
@@ -97,6 +101,7 @@ class SpeechRankDaily(SQLModel, table=True):
             "user_id": user_id,
             "bot_id": (bot_id or "").strip()[:BOT_FIELD_MAX_LEN],
             "bot_self_id": (bot_self_id or "").strip()[:BOT_FIELD_MAX_LEN],
+            "bot_name": (bot_name or "").strip()[:BOT_NAME_MAX_LEN],
             "nickname": nickname,
             "count": 1,
             "last_time": timestamp,
@@ -111,6 +116,7 @@ class SpeechRankDaily(SQLModel, table=True):
                 nickname=stmt.inserted.nickname,
                 bot_id=stmt.inserted.bot_id,
                 bot_self_id=stmt.inserted.bot_self_id,
+                bot_name=func.coalesce(func.nullif(stmt.inserted.bot_name, ""), cls.bot_name),
                 count=cls.count + 1,
                 last_time=stmt.inserted.last_time,
             )
@@ -129,6 +135,7 @@ class SpeechRankDaily(SQLModel, table=True):
                     "nickname": stmt.excluded.nickname,
                     "bot_id": stmt.excluded.bot_id,
                     "bot_self_id": stmt.excluded.bot_self_id,
+                    "bot_name": func.coalesce(func.nullif(stmt.excluded.bot_name, ""), cls.bot_name),
                     "count": cls.count + 1,
                     "last_time": stmt.excluded.last_time,
                 },
@@ -148,16 +155,20 @@ class SpeechRankDaily(SQLModel, table=True):
     ) -> list[RankItem]:
         """群内用户发言排行（分用户 · 分 Bot · 单群）。"""
         total = func.sum(cls.count).label("total")
+        bot_name = func.max(cls.bot_name).label("bot_name")
         conditions = [cls.group_id == group_id, *_date_conditions(cls.stat_date, start_date, end_date)]
         stmt = (
-            select(cls.user_id, cls.bot_id, cls.bot_self_id, total)
+            select(cls.user_id, cls.bot_id, cls.bot_self_id, total, bot_name)
             .where(*conditions)
             .group_by(cls.user_id, cls.bot_id, cls.bot_self_id)
             .order_by(total.desc(), cls.user_id.asc(), cls.bot_id.asc(), cls.bot_self_id.asc())
             .limit(limit)
         )
         rows = (await session.execute(stmt)).all()
-        return [RankItem(str(row[0]), int(row[3]), str(row[1]), str(row[2])) for row in rows]
+        return [
+            RankItem(str(row[0]), int(row[3]), str(row[1]), str(row[2]), str(row[4] or ""))
+            for row in rows
+        ]
 
     @classmethod
     @with_read_session
@@ -188,16 +199,20 @@ class SpeechRankDaily(SQLModel, table=True):
     ) -> list[RankItem]:
         """总排行：所有群汇总后的用户发言排行（分用户 · 分 Bot）。"""
         total = func.sum(cls.count).label("total")
+        bot_name = func.max(cls.bot_name).label("bot_name")
         conditions = _date_conditions(cls.stat_date, start_date, end_date)
         stmt = (
-            select(cls.user_id, cls.bot_id, cls.bot_self_id, total)
+            select(cls.user_id, cls.bot_id, cls.bot_self_id, total, bot_name)
             .where(*conditions)
             .group_by(cls.user_id, cls.bot_id, cls.bot_self_id)
             .order_by(total.desc(), cls.user_id.asc(), cls.bot_id.asc(), cls.bot_self_id.asc())
             .limit(limit)
         )
         rows = (await session.execute(stmt)).all()
-        return [RankItem(str(row[0]), int(row[3]), str(row[1]), str(row[2])) for row in rows]
+        return [
+            RankItem(str(row[0]), int(row[3]), str(row[1]), str(row[2]), str(row[4] or ""))
+            for row in rows
+        ]
 
     @classmethod
     @with_read_session
@@ -293,6 +308,43 @@ class SpeechRankDaily(SQLModel, table=True):
         return int(result.rowcount or 0)
 
 
+async def get_user_avatar_urls(user_ids: Sequence[str]) -> dict[str, str]:
+    """从 GsCore 的 CoreUser 表读取用户头像 URL（取最近一条）。
+
+    CoreUser 不可用或查询失败时返回空字典，调用方自行退回按 QQ 号拼接头像地址。
+    """
+    ids = [str(uid) for uid in dict.fromkeys(user_ids) if str(uid or "").strip()]
+    if not ids:
+        return {}
+    try:
+        from gsuid_core.utils.database import base_models
+        from gsuid_core.utils.database.models import CoreUser
+    except Exception:
+        return {}
+
+    maker = getattr(base_models, "async_maker", None)
+    if maker is None:
+        return {}
+    try:
+        async with maker() as session:
+            stmt = (
+                select(CoreUser.user_id, CoreUser.user_icon)
+                .where(CoreUser.user_id.in_(ids), CoreUser.user_icon.is_not(None))
+                .order_by(CoreUser.id.desc())
+            )
+            rows = (await session.execute(stmt)).all()
+    except Exception:
+        return {}
+
+    urls: dict[str, str] = {}
+    for row in rows:
+        uid = str(row[0])
+        icon = str(row[1] or "").strip()
+        if icon and icon != "1" and icon.startswith(("http://", "https://")):
+            urls.setdefault(uid, icon)
+    return urls
+
+
 @site.register_admin
 class SpeechRankDailyAdmin(GsAdminModel):
     pk_name = "id"
@@ -342,20 +394,32 @@ def _plain_identifier(name: str) -> str:
     return "".join(ch for ch in name if ch.isalnum() or ch == "_")
 
 
-async def _migrate_sqlite(session: AsyncSession, columns: set[str]) -> None:
+async def _migrate_sqlite(session: AsyncSession, columns: set[str], snapshot: dict) -> None:
     """SQLite 无法删除表级唯一约束，按「旧表改名 -> 建新表 -> 拷贝 -> 删旧表」重建。"""
     conn = await session.connection()
+    if "bot_id" in columns and "bot_self_id" in columns and _has_target_unique(snapshot):
+        # 唯一键已是新版，只缺新增的 bot_name 列时直接补列即可
+        if "bot_name" not in columns:
+            await conn.execute(
+                text(
+                    f"ALTER TABLE speechrank_daily ADD COLUMN bot_name VARCHAR({BOT_NAME_MAX_LEN}) NOT NULL DEFAULT ''"
+                )
+            )
+        return
+
     await conn.execute(text("DROP INDEX IF EXISTS ix_speechrank_group_date"))
     await conn.execute(text("DROP INDEX IF EXISTS ix_speechrank_user_date"))
     await conn.execute(text("ALTER TABLE speechrank_daily RENAME TO speechrank_daily_legacy"))
     await conn.run_sync(lambda sync_conn: SpeechRankDaily.__table__.create(sync_conn, checkfirst=False))
     bot_id_expr = "bot_id" if "bot_id" in columns else "''"
     bot_self_id_expr = "bot_self_id" if "bot_self_id" in columns else "''"
+    bot_name_expr = "bot_name" if "bot_name" in columns else "''"
     await conn.execute(
         text(
             "INSERT INTO speechrank_daily "
-            "(stat_date, group_id, user_id, nickname, count, last_time, bot_id, bot_self_id) "
-            f"SELECT stat_date, group_id, user_id, nickname, count, last_time, {bot_id_expr}, {bot_self_id_expr} "
+            "(stat_date, group_id, user_id, nickname, count, last_time, bot_id, bot_self_id, bot_name) "
+            f"SELECT stat_date, group_id, user_id, nickname, count, last_time, "
+            f"{bot_id_expr}, {bot_self_id_expr}, {bot_name_expr} "
             "FROM speechrank_daily_legacy"
         )
     )
@@ -375,6 +439,10 @@ async def _migrate_alter(session: AsyncSession, db_type: str, snapshot: dict) ->
             text(
                 f"ALTER TABLE speechrank_daily ADD COLUMN bot_self_id VARCHAR({BOT_FIELD_MAX_LEN}) NOT NULL DEFAULT ''"
             )
+        )
+    if "bot_name" not in columns:
+        await conn.execute(
+            text(f"ALTER TABLE speechrank_daily ADD COLUMN bot_name VARCHAR({BOT_NAME_MAX_LEN}) NOT NULL DEFAULT ''")
         )
 
     if _has_target_unique(snapshot):
@@ -411,7 +479,7 @@ async def _migrate_alter(session: AsyncSession, db_type: str, snapshot: dict) ->
 @on_core_start_before(priority=0)
 @on_core_start(priority=5)
 async def migrate_speechrank_schema() -> None:
-    """启动 / 热重载时自动建表，并把旧版表（无 Bot 列、旧唯一键）升级到当前结构。"""
+    """启动 / 热重载时自动建表，并补齐新版结构（Bot 归属列、Bot 名称列、新唯一键）。"""
     from gsuid_core.utils.database import base_models
 
     maker = getattr(base_models, "async_maker", None)
@@ -430,14 +498,14 @@ async def migrate_speechrank_schema() -> None:
                 logger.info("[GsSpeechRank] 发言榜数据表已自动创建")
                 return
             columns: set[str] = snapshot["columns"]
-            if "bot_id" in columns and "bot_self_id" in columns and _has_target_unique(snapshot):
+            if {"bot_id", "bot_self_id", "bot_name"} <= columns and _has_target_unique(snapshot):
                 return
 
             if db_type in ("mysql", "postgresql"):
                 await _migrate_alter(session, db_type, snapshot)
             else:
-                await _migrate_sqlite(session, columns)
+                await _migrate_sqlite(session, columns, snapshot)
             await session.commit()
-            logger.info("[GsSpeechRank] 发言榜数据表已升级，新增 Bot 归属列并按 Bot 拆分唯一键")
+            logger.info("[GsSpeechRank] 发言榜数据表已升级（Bot 归属列 / Bot 名称列 / 唯一键）")
     except Exception as exc:
         logger.warning(f"[GsSpeechRank] 发言榜数据表初始化失败，请检查数据库结构: {exc}")

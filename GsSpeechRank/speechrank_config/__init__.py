@@ -39,6 +39,30 @@ def get_use_image() -> bool:
     return bool(speechrank_config.get_config("use_image").data)
 
 
+def get_avatar_fetch() -> bool:
+    """是否允许下载头像；关闭时只用本地缓存 / 占位头像，不发网络请求。"""
+    return bool(speechrank_config.get_config("avatar_fetch").data)
+
+
+def get_bot_names() -> dict[str, str]:
+    """解析自定义 Bot 名称映射：`平台:账号=名称` / `账号=名称` / `平台:*=名称`。"""
+    try:
+        raw_items = speechrank_config.get_config("bot_names").data or []
+    except Exception:
+        return {}
+    mapping: dict[str, str] = {}
+    for raw in raw_items:
+        text = str(raw or "").strip()
+        if not text or "=" not in text:
+            continue
+        key, _, name = text.partition("=")
+        key = key.strip()
+        name = " ".join(name.split())
+        if key and name:
+            mapping[key] = name
+    return mapping
+
+
 def get_font_path() -> str:
     """自定义字体文件路径，留空表示自动选择。"""
     return str(speechrank_config.get_config("font_path").data or "").strip()
@@ -47,6 +71,8 @@ def get_font_path() -> str:
 __all__ = [
     "CONFIG_DEFAULT",
     "CONFIG_PATH",
+    "get_avatar_fetch",
+    "get_bot_names",
     "get_font_path",
     "get_group_default_period",
     "get_rank_size",

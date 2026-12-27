@@ -9,6 +9,7 @@ from gsuid_core.models import Event
 
 from ..speechrank_config import is_record_enabled
 from ..utils.database.models import SpeechRankDaily
+from ..speechrank_board.render import detect_bot_name
 
 sv_record = SV("发言榜统计", pm=6, priority=5, area="ALL")
 
@@ -50,4 +51,5 @@ async def record_group_message(bot: Bot, ev: Event) -> None:
         timestamp=now,
         bot_id=ev.bot_id or "",
         bot_self_id=ev.bot_self_id or "",
+        bot_name=detect_bot_name(ev),
     )

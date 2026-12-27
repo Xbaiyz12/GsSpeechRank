@@ -4,10 +4,12 @@ from dataclasses import dataclass
 from collections.abc import Mapping, Sequence
 
 from .period import Period
+from ..speechrank_config import get_bot_names
 from ..utils.database.models import RankItem, GroupRankItem
 
 DIVIDER = "─────────────"
 _MEDALS = ("🥇", "🥈", "🥉")
+_BOT_WS_IGNORE = frozenset({"HTTP"})
 
 
 @dataclass(frozen=True)
@@ -43,18 +45,47 @@ def _display_name(user_id: str, names: Mapping[str, str]) -> str:
     return f"用户 {user_id}"
 
 
-def bot_tag(bot_id: str, bot_self_id: str) -> str:
-    """发言所属 Bot 的展示文本：平台标识 · 机器人账号，缺省时回退可用的那一项。"""
-    parts: list[str] = []
-    for value in (bot_id, bot_self_id):
-        clean = _clean(str(value or ""))
-        if clean and clean not in parts:
-            parts.append(clean)
-    return " · ".join(parts) if parts else "未知"
+def detect_bot_name(ev) -> str:
+    """从事件里推断 Bot 显示名作为记录值：非纯数字账号本身就是名称（如官方 Bot 名），
+    其次用 WS 连接名（如 NoneBot2），最后退回平台标识。"""
+    self_id = _clean(str(getattr(ev, "bot_self_id", "") or ""))
+    if self_id and not self_id.isdigit():
+        return self_id
+    ws_name = _clean(str(getattr(ev, "WS_BOT_ID", "") or ""))
+    if ws_name and ws_name.upper() not in _BOT_WS_IGNORE:
+        return ws_name
+    return _clean(str(getattr(ev, "bot_id", "") or ""))
+
+
+def resolve_bot_name(
+    bot_id: str,
+    bot_self_id: str,
+    bot_name: str = "",
+    custom: Mapping[str, str] | None = None,
+) -> str:
+    """Bot 展示名的优先级：配置映射 → 记录下来的名称 → 非数字账号 → 平台标识。"""
+    custom_map = get_bot_names() if custom is None else custom
+    bid = _clean(str(bot_id or ""))
+    sid = _clean(str(bot_self_id or ""))
+    for key in (f"{bid}:{sid}" if bid and sid else "", sid, f"{bid}:*" if bid else ""):
+        if key and key in custom_map:
+            return custom_map[key]
+    recorded = _clean(str(bot_name or ""))
+    if recorded:
+        return recorded
+    if sid and not sid.isdigit():
+        return sid
+    return bid or "未知"
+
+
+def bot_tag(bot_id: str, bot_self_id: str, bot_name: str = "") -> str:
+    """发言所属 Bot 的展示名称（不再直接展示 QQ 号 / 账号）。"""
+    return resolve_bot_name(bot_id, bot_self_id, bot_name)
 
 
 def _rank_line(index: int, item: RankItem, name: str) -> str:
-    return f"{_rank_prefix(index)} {name}（Bot {bot_tag(item.bot_id, item.bot_self_id)}） —— {item.count} 条"
+    bot = bot_tag(item.bot_id, item.bot_self_id, item.bot_name)
+    return f"{_rank_prefix(index)} {name}（Bot {bot}） —— {item.count} 条"
 
 
 def render_group_board(
@@ -111,11 +142,12 @@ def render_my_counts(
     counts: UserCounts,
     bot_id: str = "",
     bot_self_id: str = "",
+    bot_name: str = "",
 ) -> str:
     """个人在当前群、当前 Bot 下的发言统计。"""
     return "\n".join(
         [
-            f"📊 我的发言 · 本群（{_clean(group_id)}） · Bot {bot_tag(bot_id, bot_self_id)}",
+            f"📊 我的发言 · 本群（{_clean(group_id)}） · Bot {bot_tag(bot_id, bot_self_id, bot_name)}",
             DIVIDER,
             f"今日：{counts.today} 条",
             f"本周：{counts.week} 条",
