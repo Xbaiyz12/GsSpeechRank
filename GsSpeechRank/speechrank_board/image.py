@@ -144,6 +144,27 @@ def _fit_text(font, text: str, max_width_scaled: float) -> str:
     return (text[:low] + ellipsis) if low > 0 else ellipsis
 
 
+def _wrap_text(font, text: str, max_width_scaled: float) -> list[str]:
+    """按宽度逐字换行（适配中英混排，优先不在行首留空格）。"""
+    lines: list[str] = []
+    for para in text.split("\n"):
+        if not para:
+            lines.append("")
+            continue
+        current = ""
+        for ch in para:
+            if not current and ch == " ":
+                continue
+            if font.getlength(current + ch) <= max_width_scaled:
+                current += ch
+            else:
+                lines.append(current.rstrip())
+                current = "" if ch == " " else ch
+        if current:
+            lines.append(current.rstrip())
+    return lines
+
+
 def _period_text(period: Period) -> str:
     if period.start is None or period.end is None:
         return "全部历史记录"
@@ -531,4 +552,83 @@ def render_my_counts_image(
         board.text(x0 + 18 + value_w + 4, baseline, "条", f_unit, _TEXT_SUB, "ls")
 
     _draw_footer(board, content_bottom, "多说几句，榜上就有你的名字了～")
+    return board.to_png()
+
+
+_HELP_COMMANDS = (
+    ("发言榜 [时间范围]", "本群成员发言排行（分用户，标注所属 Bot）"),
+    ("发言总榜 [时间范围]", "全服用户发言总排行（跨群汇总到用户，标注所属 Bot）"),
+    ("发言群榜 [时间范围]", "各群发言总量排行（别名：群发言榜）"),
+    ("我的发言", "自己在当前群、当前 Bot 的今日 / 本周 / 本月 / 总计"),
+    ("发言榜 帮助", "查看本使用说明（别名：help / 说明 / ?）"),
+    ("清空发言榜 确认", "清空全部发言统计（仅主人可用，不可恢复）"),
+)
+
+_HELP_TIPS = (
+    "时间范围：今日 / 昨日 / 本周 / 本月 / 总榜（今天、昨天、周、月、全部 等别名同样识别）",
+    "不带时间范围时，本群榜用配置的默认范围；总榜与群榜默认看全部历史",
+    "多 Bot 时按实际接收消息的 Bot 分别统计，榜单里用「Bot 平台 · 机器人ID」标注",
+    "榜单默认渲染为图片发送，可在插件配置关闭 use_image 改回纯文本",
+)
+
+
+def render_help_image() -> bytes | None:
+    """使用说明卡片图片：命令列表 + 注意事项。"""
+    if not _HAS_PIL:
+        return None
+    theme = _BLUE
+    s = _SCALE
+    cmd_top = _BODY_TOP
+    cmd_h = 78
+    cmd_gap = 10
+    cmd_boxes = [
+        (40, cmd_top + index * (cmd_h + cmd_gap), 720, cmd_top + index * (cmd_h + cmd_gap) + cmd_h)
+        for index in range(len(_HELP_COMMANDS))
+    ]
+    list_bottom = cmd_boxes[-1][3]
+
+    pad_x = 24
+    bullet_indent = 22
+    text_x0 = 40 + pad_x + bullet_indent
+    text_x1 = 720 - pad_x
+    tips_top = list_bottom + 14
+    f_tip = _font(15 * s, 500)
+    line_h = 26
+    tip_gap = 8
+    y = float(tips_top + 18)
+    tip_layout: list[tuple[float, list[str]]] = []
+    max_tip_w = (text_x1 - text_x0) * s
+    for item in _HELP_TIPS:
+        lines = _wrap_text(f_tip, item, max_tip_w)
+        tip_layout.append((y, lines))
+        y += len(lines) * line_h + tip_gap
+    tips_bottom = int(y - tip_gap + 18)
+    content_bottom = tips_bottom
+
+    board = _Board(content_bottom + _FOOTER_H, theme)
+    board.shadow([(box, 18) for box in cmd_boxes] + [((40, tips_top, 720, tips_bottom), 20)])
+    _draw_header(board, "发言榜 · 使用说明", "在群里发送以下命令，即可查看本群 / 全服发言排行", "帮助", theme)
+
+    f_cmd = _font(21 * s, 700)
+    f_desc = _font(15 * s, 500)
+    for box, (cmd, desc) in zip(cmd_boxes, _HELP_COMMANDS):
+        x0, top, x1, bottom = box
+        board.rrect(box, 18, fill=_PANEL, outline=_PANEL_BORDER, width=1.0)
+        # 左侧蓝色短条，标明这是一条命令
+        board.rrect((x0 + 16, top + 18, x0 + 20, bottom - 18), 2, fill=theme.accent)
+        board.text(x0 + 34, top + 13, cmd, f_cmd, theme.deep, "la")
+        board.text(x0 + 34, top + 45, desc, f_desc, _TEXT_SUB, "la")
+        # 右侧小箭头，暗示可直接发送
+        cx, cy = x1 - 30, (top + bottom) / 2
+        arrow = _mix(theme.accent, _WHITE, 0.45)
+        board.draw.line(board._scaled(cx - 4, cy - 8, cx + 4, cy), fill=arrow, width=int(2 * s))
+        board.draw.line(board._scaled(cx - 4, cy + 8, cx + 4, cy), fill=arrow, width=int(2 * s))
+
+    board.rrect((40, tips_top, 720, tips_bottom), 20, fill=_PANEL, outline=_PANEL_BORDER, width=1.0)
+    for y_top, lines in tip_layout:
+        board.circle(40 + pad_x + 6, y_top + 13, 3.2, fill=theme.accent)
+        for index, line in enumerate(lines):
+            board.text(text_x0, y_top + index * line_h, line, f_tip, _TEXT_SUB, "la")
+
+    _draw_footer(board, content_bottom, "更多说明见插件 README · GsSpeechRank")
     return board.to_png()

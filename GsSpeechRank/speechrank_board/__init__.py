@@ -11,6 +11,7 @@ from gsuid_core.models import Event
 from gsuid_core.segment import MessageSegment
 
 from .image import (
+    render_help_image,
     render_my_counts_image,
     render_group_rank_image,
     render_group_board_image,
@@ -74,7 +75,7 @@ def _group_id_of(ev: Event) -> str | None:
 async def show_group_board(bot: Bot, ev: Event) -> None:
     raw = ev.text.strip()
     if raw in ("帮助", "help", "说明", "?"):
-        await bot.send(HELP_TEXT)
+        await _send_board(bot, render_help_image, HELP_TEXT)
         return
     group_id = _group_id_of(ev)
     if group_id is None:
