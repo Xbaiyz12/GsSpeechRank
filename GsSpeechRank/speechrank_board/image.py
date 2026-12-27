@@ -567,7 +567,7 @@ _HELP_COMMANDS = (
 _HELP_TIPS = (
     "时间范围：今日 / 昨日 / 本周 / 本月 / 总榜（今天、昨天、周、月、全部 等别名同样识别）",
     "不带时间范围时，本群榜用配置的默认范围；总榜与群榜默认看全部历史",
-    "多 Bot 时按实际接收消息的 Bot 分别统计，榜单里用「Bot 平台 · 机器人ID」标注",
+    "多 Bot 时分别统计，榜单标注「Bot 平台 · 机器人ID」",
     "榜单默认渲染为图片发送，可在插件配置关闭 use_image 改回纯文本",
 )
 
@@ -579,8 +579,8 @@ def render_help_image() -> bytes | None:
     theme = _BLUE
     s = _SCALE
     cmd_top = _BODY_TOP
-    cmd_h = 78
-    cmd_gap = 10
+    cmd_h = 88
+    cmd_gap = 12
     cmd_boxes = [
         (40, cmd_top + index * (cmd_h + cmd_gap), 720, cmd_top + index * (cmd_h + cmd_gap) + cmd_h)
         for index in range(len(_HELP_COMMANDS))
@@ -588,47 +588,48 @@ def render_help_image() -> bytes | None:
     list_bottom = cmd_boxes[-1][3]
 
     pad_x = 24
-    bullet_indent = 22
+    bullet_indent = 24
     text_x0 = 40 + pad_x + bullet_indent
     text_x1 = 720 - pad_x
-    tips_top = list_bottom + 14
-    f_tip = _font(15 * s, 500)
-    line_h = 26
-    tip_gap = 8
-    y = float(tips_top + 18)
+    tips_top = list_bottom + 16
+    f_tip = _font(17 * s, 500)
+    line_h = 32
+    tip_gap = 10
+    y = float(tips_top + 20)
     tip_layout: list[tuple[float, list[str]]] = []
     max_tip_w = (text_x1 - text_x0) * s
     for item in _HELP_TIPS:
         lines = _wrap_text(f_tip, item, max_tip_w)
         tip_layout.append((y, lines))
         y += len(lines) * line_h + tip_gap
-    tips_bottom = int(y - tip_gap + 18)
+    tips_bottom = int(y - tip_gap + 20)
     content_bottom = tips_bottom
+    footer_h = 76
 
-    board = _Board(content_bottom + _FOOTER_H, theme)
+    board = _Board(content_bottom + footer_h, theme)
     board.shadow([(box, 18) for box in cmd_boxes] + [((40, tips_top, 720, tips_bottom), 20)])
     _draw_header(board, "发言榜 · 使用说明", "在群里发送以下命令，即可查看本群 / 全服发言排行", "帮助", theme)
 
-    f_cmd = _font(21 * s, 700)
-    f_desc = _font(15 * s, 500)
+    f_cmd = _font(24 * s, 700)
+    f_desc = _font(18 * s, 500)
     for box, (cmd, desc) in zip(cmd_boxes, _HELP_COMMANDS):
         x0, top, x1, bottom = box
         board.rrect(box, 18, fill=_PANEL, outline=_PANEL_BORDER, width=1.0)
         # 左侧蓝色短条，标明这是一条命令
-        board.rrect((x0 + 16, top + 18, x0 + 20, bottom - 18), 2, fill=theme.accent)
+        board.rrect((x0 + 16, top + 20, x0 + 20, bottom - 20), 2, fill=theme.accent)
         board.text(x0 + 34, top + 13, cmd, f_cmd, theme.deep, "la")
-        board.text(x0 + 34, top + 45, desc, f_desc, _TEXT_SUB, "la")
+        board.text(x0 + 34, top + 50, desc, f_desc, _TEXT_SUB, "la")
         # 右侧小箭头，暗示可直接发送
         cx, cy = x1 - 30, (top + bottom) / 2
         arrow = _mix(theme.accent, _WHITE, 0.45)
-        board.draw.line(board._scaled(cx - 4, cy - 8, cx + 4, cy), fill=arrow, width=int(2 * s))
-        board.draw.line(board._scaled(cx - 4, cy + 8, cx + 4, cy), fill=arrow, width=int(2 * s))
+        board.draw.line(board._scaled(cx - 5, cy - 9, cx + 5, cy), fill=arrow, width=int(2 * s))
+        board.draw.line(board._scaled(cx - 5, cy + 9, cx + 5, cy), fill=arrow, width=int(2 * s))
 
     board.rrect((40, tips_top, 720, tips_bottom), 20, fill=_PANEL, outline=_PANEL_BORDER, width=1.0)
     for y_top, lines in tip_layout:
-        board.circle(40 + pad_x + 6, y_top + 13, 3.2, fill=theme.accent)
+        board.circle(40 + pad_x + 7, y_top + 15, 3.8, fill=theme.accent)
         for index, line in enumerate(lines):
             board.text(text_x0, y_top + index * line_h, line, f_tip, _TEXT_SUB, "la")
 
-    _draw_footer(board, content_bottom, "更多说明见插件 README · GsSpeechRank")
+    board.text(_W / 2, content_bottom + footer_h / 2, _BRAND, _font(14 * s, 500), _TEXT_MUTED, "mm")
     return board.to_png()
